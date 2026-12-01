@@ -24,6 +24,18 @@ fn state(app: &AppHandle) -> tauri::State<'_, AppState> {
 /// Last phase sent to the overlay ("listening", "transcribing", "done", ...).
 static OVERLAY_PHASE: once_cell::sync::Lazy<parking_lot::Mutex<String>> =
     once_cell::sync::Lazy::new(|| parking_lot::Mutex::new("hidden".into()));
+/// Last payload emitted to the overlay so an on-demand WebView can pull it on mount.
+static LAST_OVERLAY_STATE: once_cell::sync::Lazy<parking_lot::Mutex<Option<serde_json::Value>>> =
+    once_cell::sync::Lazy::new(|| parking_lot::Mutex::new(None));
+
+#[tauri::command]
+pub fn get_overlay_state() -> Option<serde_json::Value> {
+    LAST_OVERLAY_STATE.lock().clone()
+}
+
+pub fn clear_overlay_state() {
+    *LAST_OVERLAY_STATE.lock() = None;
+}
 
 pub fn overlay_phase() -> String {
     OVERLAY_PHASE.lock().clone()
@@ -36,6 +48,7 @@ pub fn set_overlay_phase(phase: &str) {
 pub fn emit_overlay(app: &AppHandle, payload: serde_json::Value) {
     if let Some(p) = payload["phase"].as_str() {
         set_overlay_phase(p);
+        *LAST_OVERLAY_STATE.lock() = if p == "hidden" { None } else { Some(payload.clone()) };
     }
     state(app).overlay_gen.fetch_add(1, Ordering::SeqCst);
     let _ = app.emit_to("overlay", "overlay-state", payload);

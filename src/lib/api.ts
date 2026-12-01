@@ -95,6 +95,7 @@ export const api = {
   glassAvailable: () => call<boolean>("glass_available"),
   /** Card offset inside the fixed overlay window (see the `overlay-anchor` event). */
   getOverlayAnchor: () => call<{ dx: number; dy: number; grow: "up" | "down" } | null>("get_overlay_anchor"),
+  getOverlayState: () => call<import("./types").OverlayEvent | null>("get_overlay_state"),
   /** Shows the capsule ~2 s at the position being edited ("Testar"). */
   testOverlayPosition: (position: string, point: OverlayPoint | null) => call<void>("test_overlay_position", { position, point }),
   /** Where the user last dropped the overlay while recording (card center fraction), if ever. */

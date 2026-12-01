@@ -851,6 +851,8 @@ async function route(cmd: string, a: Record<string, unknown>): Promise<unknown> 
     case "glass_available":
       return true;
     case "get_overlay_anchor":
+      return null;
+    case "get_overlay_state":
       return null; // the harness has no native window to place
     case "test_overlay_position":
       return;

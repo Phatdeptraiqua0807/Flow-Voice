@@ -12,11 +12,29 @@ const MARGIN: f64 = 28.0;
 /// for a window shown with ShowWindow, and every later tao call on it (set_ignore_cursor_events,
 /// hide) re-applies that flag — hiding the overlay whenever the mouse crossed the card, and
 /// turning hide() into a no-op that left an invisible window on screen.
-#[allow(dead_code)]
 pub fn setup_overlay(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("overlay") {
         crate::platform::make_non_activating(&w);
         crate::platform::set_click_through(&w, true);
+    }
+}
+
+/// Returns the overlay window, creating it on demand if it was not yet created or was destroyed
+/// after idling (keeps WebView2 out of RAM between dictations).
+fn ensure_overlay(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(w) = app.get_webview_window("overlay") {
+        return Some(w);
+    }
+    let cfg = app.config().app.windows.iter().find(|c| c.label == "overlay")?.clone();
+    match WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) {
+        Ok(w) => {
+            setup_overlay(app);
+            Some(w)
+        }
+        Err(e) => {
+            log::error!("overlay window: {e}");
+            None
+        }
     }
 }
 
@@ -350,7 +368,7 @@ pub fn show_overlay_for_recording(app: &AppHandle) {
 }
 
 fn show(app: &AppHandle, new_session: bool) {
-    let Some(w) = app.get_webview_window("overlay") else { return };
+    let Some(w) = ensure_overlay(app) else { return };
     SHOW_GEN.fetch_add(1, Ordering::SeqCst);
     let was_up = WANTED.swap(true, Ordering::SeqCst);
     let visible = crate::platform::is_window_visible(&w);
@@ -399,11 +417,13 @@ pub fn hide_overlay(app: &AppHandle) {
     *HITBOX.lock() = None;
     crate::overlay_drag::cancel(app);
     crate::pipeline::set_overlay_phase("hidden");
+    crate::pipeline::clear_overlay_state();
     if app.get_webview_window("overlay").is_none() {
         return;
     }
     let _ = app.emit_to("overlay", "overlay-state", serde_json::json!({ "phase": "hidden" }));
-    // Let the UI play its exit animation before the native window disappears.
+    // Let the UI play its exit animation before hiding, then destroy the WebView after a short
+    // idle grace period so WebView2 processes are unloaded from RAM.
     let app = app.clone();
     let gen = SHOW_GEN.load(Ordering::SeqCst);
     std::thread::spawn(move || {
@@ -413,6 +433,15 @@ pub fn hide_overlay(app: &AppHandle) {
             if let Some(w) = app.get_webview_window("overlay") {
                 crate::platform::set_click_through(&w, true);
                 crate::platform::hide_window(&w);
+            }
+        } else {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let st = app.state::<AppState>();
+        if SHOW_GEN.load(Ordering::SeqCst) == gen && !WANTED.load(Ordering::SeqCst) && st.session.lock().is_none() {
+            if let Some(w) = app.get_webview_window("overlay") {
+                let _ = w.destroy();
             }
         }
     });

@@ -158,6 +158,7 @@ pub fn run() {
             // Settings window (`main`) is created on demand and destroyed when closed.
 
             let handle = app.handle().clone();
+            windows::start_pointer_watcher(&handle);
             pipeline::start_control(&handle);
             platform::start_focus_tracker();
             tray::setup(&handle)?;
@@ -249,6 +250,7 @@ pub fn run() {
             overlay_drag::get_last_overlay_drag,
             overlay_drag::test_drag,
             windows::get_overlay_anchor,
+            pipeline::get_overlay_state,
             windows::test_overlay_position,
             commands::overlay_glass,
             commands::glass_available,
