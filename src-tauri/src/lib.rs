@@ -25,7 +25,7 @@ mod windows;
 
 use std::io::Write;
 use std::path::PathBuf;
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent};
 
 use state::AppState;
 
@@ -153,17 +153,11 @@ pub fn run() {
             let s = state.settings();
             i18n::set_language(&s.ui_language);
             app.manage(state);
-            // The windows are created only now ("create": false in tauri.conf.json): made by Tauri
-            // before setup, their pages could call a command before the state above existed (a
-            // busy PC at login showed "state not managed for field `state`" in the settings).
-            for cfg in app.config().app.windows.iter().filter(|w| !w.create) {
-                tauri::WebviewWindowBuilder::from_config(app.handle(), cfg)?.build()?;
-            }
+            // Zero-WebView background mode: do NOT pre-create `main` or `overlay` windows at
+            // startup. The Rust backend runs in the system tray with 0 WebView2 processes; the
+            // Settings window (`main`) is created on demand and destroyed when closed.
 
             let handle = app.handle().clone();
-            windows::apply_window_glass(&handle, &s);
-            windows::setup_overlay(&handle);
-            windows::start_pointer_watcher(&handle);
             pipeline::start_control(&handle);
             platform::start_focus_tracker();
             tray::setup(&handle)?;
@@ -195,8 +189,7 @@ pub fn run() {
             if updated {
                 log::info!("updated to {version}: showing the window");
             }
-            let hidden = std::env::args().any(|a| a == "--hidden");
-            if !s.onboarded || !hidden || updated {
+            if !s.onboarded {
                 windows::open_settings(&handle, None);
             }
             if !failed.is_empty() {
@@ -221,18 +214,8 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // Closing the settings or chat window only hides it; the app lives in the tray.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "overlay" {
-                    api.prevent_close();
-                    windows::hide_overlay(window.app_handle());
-                } else if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-            }
-        })
+        // Let closed windows (`main`, `chat`) actually destroy themselves so WebView2 processes
+        // are unloaded from RAM. `RunEvent::ExitRequested` below keeps the Rust tray backend alive.
         .invoke_handler(tauri::generate_handler![
             commands::get_settings,
             commands::save_settings,

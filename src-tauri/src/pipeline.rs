@@ -481,26 +481,30 @@ pub fn start_with(app: &AppHandle, mode: RecordMode, keys_held: bool) {
         spawn_selection_copy(app, target_window, selection, stop_flag.clone());
     }
 
-    // Mic level for the waveform; and a recording left running stops (and is transcribed) at
-    // the length limit.
+    // Mic level for the waveform (only when an overlay window exists); and a recording left
+    // running stops (and is transcribed) at the length limit.
+    let has_overlay = app.get_webview_window("overlay").is_some();
     let app2 = app.clone();
     let flag = stop_flag.clone();
     let limit = Duration::from_secs(audio::MAX_RECORDING_SECS);
     std::thread::spawn(move || {
         let started = Instant::now();
+        let tick = Duration::from_millis(if has_overlay { 33 } else { 500 });
         while !flag.load(Ordering::Relaxed) {
-            let level = state(&app2).session.lock().as_ref().map(|s| s.rec.level()).unwrap_or(0.0);
-            let _ = app2.emit_to("overlay", "overlay-level", level);
+            if has_overlay {
+                let level = state(&app2).session.lock().as_ref().map(|s| s.rec.level()).unwrap_or(0.0);
+                let _ = app2.emit_to("overlay", "overlay-level", level);
+            }
             if started.elapsed() >= limit {
                 log::info!("recording reached {} min: stopping", audio::MAX_RECORDING_SECS / 60);
                 control(&app2, Ctl::StopSession(flag));
                 return;
             }
-            std::thread::sleep(Duration::from_millis(33));
+            std::thread::sleep(tick);
         }
     });
 
-    if live {
+    if live && has_overlay {
         let app3 = app.clone();
         std::thread::spawn(move || live_preview(app3, samples, stop_flag));
     }

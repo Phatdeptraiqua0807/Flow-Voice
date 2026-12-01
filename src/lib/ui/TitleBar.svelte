@@ -17,8 +17,8 @@
   }
   const minimize = async () => isTauri && (await win()).minimize();
   const maximize = async () => isTauri && (await win()).toggleMaximize();
-  // The app lives in the tray: closing only hides the window.
-  const close = async () => isTauri && (await win()).hide();
+  // Destroy the window on close so WebView2 processes are freed; the Rust backend stays in the tray.
+  const close = async () => isTauri && (await win()).close();
 </script>
 
 <header class="tb" data-tauri-drag-region>

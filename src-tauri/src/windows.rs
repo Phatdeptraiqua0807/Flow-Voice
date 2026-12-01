@@ -398,6 +398,9 @@ pub fn hide_overlay(app: &AppHandle) {
     *HITBOX.lock() = None;
     crate::overlay_drag::cancel(app);
     crate::pipeline::set_overlay_phase("hidden");
+    if app.get_webview_window("overlay").is_none() {
+        return;
+    }
     let _ = app.emit_to("overlay", "overlay-state", serde_json::json!({ "phase": "hidden" }));
     // Let the UI play its exit animation before the native window disappears.
     let app = app.clone();
@@ -481,12 +484,35 @@ pub fn apply_window_glass(app: &AppHandle, s: &crate::settings::Settings) {
 }
 
 pub fn open_settings(app: &AppHandle, page: Option<String>) {
-    let Some(w) = app.get_webview_window("main") else { return };
-    let _ = w.unminimize();
-    let _ = w.show();
-    let _ = w.set_focus();
-    if let Some(page) = page {
-        let _ = app.emit_to("main", "navigate", serde_json::json!({ "page": page }));
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        if let Some(page) = page {
+            let _ = app.emit_to("main", "navigate", serde_json::json!({ "page": page }));
+        }
+        return;
+    }
+    let Some(cfg) = app.config().app.windows.iter().find(|c| c.label == "main").cloned() else {
+        log::error!("settings window config 'main' not found");
+        return;
+    };
+    match WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) {
+        Ok(w) => {
+            let s = app.state::<AppState>().settings();
+            apply_window_glass(app, &s);
+            let _ = w.show();
+            let _ = w.set_focus();
+            if let Some(page) = page {
+                let app2 = app.clone();
+                std::thread::spawn(move || {
+                    // Wait briefly for the freshly created WebView to mount its event listener.
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    let _ = app2.emit_to("main", "navigate", serde_json::json!({ "page": page }));
+                });
+            }
+        }
+        Err(e) => log::error!("settings window: {e}"),
     }
 }
 
