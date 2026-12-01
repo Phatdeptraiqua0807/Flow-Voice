@@ -12,6 +12,7 @@ const MARGIN: f64 = 28.0;
 /// for a window shown with ShowWindow, and every later tao call on it (set_ignore_cursor_events,
 /// hide) re-applies that flag — hiding the overlay whenever the mouse crossed the card, and
 /// turning hide() into a no-op that left an invisible window on screen.
+#[allow(dead_code)]
 pub fn setup_overlay(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("overlay") {
         crate::platform::make_non_activating(&w);
@@ -423,6 +424,7 @@ pub fn set_overlay_hitbox(rect: Option<(f64, f64, f64, f64)>) {
 
 /// Makes the overlay catch the mouse only over the card and tells the UI when the pointer
 /// enters/leaves it (DOM hover is unreliable on a click-through window).
+#[allow(dead_code)]
 pub fn start_pointer_watcher(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {

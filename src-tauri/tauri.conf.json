@@ -52,7 +52,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "publisher": "Júlio Caliberda",
     "homepage": "https://github.com/cesarkali/Flow-Voice",
     "copyright": "© 2026 Júlio Caliberda (cesarkali)",

@@ -1164,6 +1164,7 @@ pub fn is_click_through(window: &tauri::WebviewWindow) -> Option<bool> {
 }
 
 /// Lets the overlay be clicked without stealing focus from the app being dictated into.
+#[allow(dead_code)]
 pub fn make_non_activating(window: &tauri::WebviewWindow) {
     #[cfg(windows)]
     {
