@@ -90,27 +90,43 @@ async function run() {
         setupDone = true;
         console.log(`setupComplete received in ${Date.now() - t0} ms!`);
 
-        // Stream 100ms chunks (3200 bytes = 1600 samples @ 16kHz 16-bit mono)
+        // Stream 100ms chunks (3200 bytes = 1600 samples @ 16kHz 16-bit mono) with 15ms pacing
+        // + 1.0s trailing silence so server-side VAD flushes inputTranscription reliably.
         const CHUNK = 3200;
-        for (let off = 0; off < pcm.length; off += CHUNK) {
-          const slice = pcm.subarray(off, Math.min(off + CHUNK, pcm.length));
-          ws.send(
-            JSON.stringify({
-              realtimeInput: {
-                audio: {
-                  mimeType: "audio/pcm;rate=16000",
-                  data: slice.toString("base64"),
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        (async () => {
+          for (let off = 0; off < pcm.length; off += CHUNK) {
+            const slice = pcm.subarray(off, Math.min(off + CHUNK, pcm.length));
+            ws.send(
+              JSON.stringify({
+                realtimeInput: {
+                  audio: {
+                    mimeType: "audio/pcm;rate=16000",
+                    data: slice.toString("base64"),
+                  },
                 },
-              },
-            }),
-          );
-        }
-        ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+              }),
+            );
+            await sleep(15);
+          }
+          const silenceB64 = Buffer.alloc(CHUNK).toString("base64");
+          for (let i = 0; i < 10; i++) {
+            ws.send(
+              JSON.stringify({
+                realtimeInput: {
+                  audio: { mimeType: "audio/pcm;rate=16000", data: silenceB64 },
+                },
+              }),
+            );
+            await sleep(15);
+          }
+          ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
 
-        if (!WAV_PATH) {
-          // Also verify text turn -> outputAudioTranscription works
-          ws.send(JSON.stringify({ realtimeInput: { text: "Say OK in one word." } }));
-        }
+          if (!WAV_PATH) {
+            // Also verify text turn -> outputAudioTranscription works
+            ws.send(JSON.stringify({ realtimeInput: { text: "Say OK in one word." } }));
+          }
+        })();
         return;
       }
 

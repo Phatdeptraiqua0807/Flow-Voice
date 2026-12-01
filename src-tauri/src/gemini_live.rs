@@ -12,12 +12,15 @@
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
+use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::audio;
@@ -33,8 +36,50 @@ const CHUNK_SAMPLES: usize = (audio::SAMPLE_RATE as usize) / 10;
 const CHUNK_BYTES: usize = CHUNK_SAMPLES * 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
-const IDLE_AFTER_AUDIO_END: Duration = Duration::from_millis(2500);
-const BATCH_MAX_WAIT: Duration = Duration::from_secs(20);
+const IDLE_AFTER_AUDIO_END: Duration = Duration::from_millis(2000);
+const BATCH_FIRST_FRAME_WAIT: Duration = Duration::from_secs(8);
+const BATCH_MAX_WAIT: Duration = Duration::from_secs(25);
+/// Pacing between 100 ms PCM chunks during batch upload (~6.5x real time) so Gemini Live's
+/// server-side VAD does not drop burst frames.
+const BATCH_CHUNK_PACE: Duration = Duration::from_millis(15);
+/// Trailing silence appended before `audioStreamEnd` (10 × 100 ms = 1.0 s) so server VAD
+/// detects end-of-speech even after `audio::trim_silence` stripped trailing pauses.
+const TRAILING_SILENCE_CHUNKS: usize = 10;
+
+/// Active/finished live preview transcripts keyed by `Arc::as_ptr(&stop) as usize`,
+/// allowing `pipeline::process_recording` to reuse the already-open Gemini Live session
+/// instead of opening a second WebSocket and re-uploading all audio.
+static LIVE_FINAL: Lazy<Mutex<HashMap<usize, (bool, String)>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static LIVE_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
+
+/// Waits briefly for an active `stream_preview` session (if any) to flush its final words
+/// after `stop` was set, and returns its transcript.
+pub async fn take_live_transcript(stop_key: usize) -> Option<String> {
+    if !LIVE_FINAL.lock().contains_key(&stop_key) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(2200);
+    loop {
+        if let Some((done, text)) = LIVE_FINAL.lock().get(&stop_key).cloned() {
+            if done {
+                LIVE_FINAL.lock().remove(&stop_key);
+                let trimmed = text.trim().to_string();
+                return (!trimmed.is_empty()).then_some(trimmed);
+            }
+        } else {
+            return None;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            let entry = LIVE_FINAL.lock().remove(&stop_key);
+            return entry.and_then(|(_, t)| {
+                let trimmed = t.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            });
+        }
+        let _ = tokio::time::timeout(left.min(Duration::from_millis(200)), LIVE_NOTIFY.notified()).await;
+    }
+}
 
 /// True when `model` is a Gemini Live / native-audio model that must use BidiGenerateContent.
 pub fn is_live_model(model: &str) -> bool {
@@ -240,14 +285,23 @@ pub async fn transcribe_live(
         }
     }
 
-    // 2. Stream PCM audio in 100 ms chunks, then signal audioStreamEnd.
+    // 2. Stream PCM audio in paced 100 ms chunks, append trailing silence for server VAD,
+    //    then signal audioStreamEnd.
     let pcm = wav_to_pcm16_le(wav);
+    let pcm_bytes = pcm.len();
     let (mut write, mut read) = ws.split();
 
     let send_task = tokio::spawn(async move {
         for chunk in pcm.chunks(CHUNK_BYTES) {
             let frame = audio_chunk_payload(chunk).to_string();
             write.send(Message::Text(frame.into())).await.map_err(|e| e.to_string())?;
+            tokio::time::sleep(BATCH_CHUNK_PACE).await;
+        }
+        let silence = vec![0u8; CHUNK_BYTES];
+        let silence_frame = audio_chunk_payload(&silence).to_string();
+        for _ in 0..TRAILING_SILENCE_CHUNKS {
+            write.send(Message::Text(silence_frame.clone().into())).await.map_err(|e| e.to_string())?;
+            tokio::time::sleep(BATCH_CHUNK_PACE).await;
         }
         let end = audio_stream_end_payload().to_string();
         write.send(Message::Text(end.into())).await.map_err(|e| e.to_string())?;
@@ -267,7 +321,7 @@ pub async fn transcribe_live(
         let wait = if saw_any_content {
             IDLE_AFTER_AUDIO_END.min(max_left)
         } else {
-            Duration::from_secs(4).min(max_left)
+            BATCH_FIRST_FRAME_WAIT.min(max_left)
         };
         match tokio::time::timeout(wait, read.next()).await {
             Ok(Some(Ok(msg))) => match parse_frame(msg) {
@@ -306,7 +360,14 @@ pub async fn transcribe_live(
         let _ = write.send(Message::Close(None)).await;
     }
 
-    Ok(transcript.trim().to_string())
+    let out = transcript.trim().to_string();
+    log::info!(
+        "gemini live batch ({}): sent {} PCM bytes, got {} chars",
+        cfg.stt_model,
+        pcm_bytes,
+        out.chars().count()
+    );
+    Ok(out)
 }
 
 /// Text chat over Gemini Live WebSocket (via `outputAudioTranscription`, since
@@ -505,6 +566,9 @@ pub async fn stream_preview(
     }
 
     log::info!("gemini live preview connected ({})", cfg.stt_model);
+    let stop_key = Arc::as_ptr(&stop) as usize;
+    LIVE_FINAL.lock().insert(stop_key, (false, String::new()));
+
     let (mut write, mut read) = ws.split();
     let stop_send = stop.clone();
     let samples_send = samples.clone();
@@ -531,26 +595,75 @@ pub async fn stream_preview(
             for part in pcm.chunks(CHUNK_BYTES) {
                 let frame = audio_chunk_payload(part).to_string();
                 if write.send(Message::Text(frame.into())).await.is_err() {
-                    return;
+                    return write;
                 }
             }
         }
+        // Flush any remaining mic samples captured right before Stop.
+        let tail: Vec<f32> = {
+            let all = samples_send.lock();
+            if all.len() > cursor {
+                all[cursor..].to_vec()
+            } else {
+                Vec::new()
+            }
+        };
+        if !tail.is_empty() {
+            let pcm = f32_to_pcm16_le(&tail);
+            for part in pcm.chunks(CHUNK_BYTES) {
+                let frame = audio_chunk_payload(part).to_string();
+                if write.send(Message::Text(frame.into())).await.is_err() {
+                    return write;
+                }
+            }
+        }
+        // Send 600 ms of trailing silence + audioStreamEnd so server VAD flushes the final word.
+        let silence = vec![0u8; CHUNK_BYTES];
+        let silence_frame = audio_chunk_payload(&silence).to_string();
+        for _ in 0..6 {
+            if write.send(Message::Text(silence_frame.clone().into())).await.is_err() {
+                return write;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
         let _ = write.send(Message::Text(audio_stream_end_payload().to_string().into())).await;
-        let _ = write.send(Message::Close(None)).await;
+        write
     });
 
     let mut transcript = String::new();
-    while !stop.load(Ordering::Relaxed) {
+    let mut flush_deadline: Option<Instant> = None;
+    let mut last_chunk_at = Instant::now();
+
+    loop {
+        if stop.load(Ordering::Relaxed) && flush_deadline.is_none() {
+            flush_deadline = Some(Instant::now() + Duration::from_millis(1500));
+            last_chunk_at = Instant::now();
+        }
+        if let Some(dl) = flush_deadline {
+            let now = Instant::now();
+            if now >= dl || (!transcript.trim().is_empty() && now.duration_since(last_chunk_at) >= Duration::from_millis(600)) {
+                break;
+            }
+        }
         match tokio::time::timeout(Duration::from_millis(150), read.next()).await {
             Ok(Some(Ok(msg))) => match parse_frame(msg) {
                 Ok(Some(v)) => {
-                    if let Some(t) = v.pointer("/serverContent/inputTranscription/text").and_then(|x| x.as_str()) {
-                        append_transcript(&mut transcript, t);
-                        let text = transcript.trim();
-                        if !text.is_empty() {
-                            let stable = text.chars().count();
-                            crate::pipeline::note_live_text(&app, &stop, text);
-                            let _ = app.emit_to("overlay", "overlay-partial", json!({ "text": text, "stable": stable }));
+                    if let Some(sc) = v.get("serverContent") {
+                        if let Some(t) = sc.pointer("/inputTranscription/text").and_then(|x| x.as_str()) {
+                            append_transcript(&mut transcript, t);
+                            last_chunk_at = Instant::now();
+                            let text = transcript.trim();
+                            if !text.is_empty() {
+                                let stable = text.chars().count();
+                                crate::pipeline::note_live_text(&app, &stop, text);
+                                let _ = app.emit_to("overlay", "overlay-partial", json!({ "text": text, "stable": stable }));
+                            }
+                        }
+                        if flush_deadline.is_some()
+                            && (sc.get("turnComplete").and_then(|x| x.as_bool()).unwrap_or(false)
+                                || sc.get("generationComplete").and_then(|x| x.as_bool()).unwrap_or(false))
+                        {
+                            break;
                         }
                     }
                 }
@@ -569,7 +682,18 @@ pub async fn stream_preview(
         }
     }
 
-    let _ = sender.await;
+    let final_text = transcript.trim().to_string();
+    log::info!(
+        "gemini live preview finished ({}): {} chars",
+        cfg.stt_model,
+        final_text.chars().count()
+    );
+    LIVE_FINAL.lock().insert(stop_key, (true, final_text));
+    LIVE_NOTIFY.notify_waiters();
+
+    if let Ok(mut write) = sender.await {
+        let _ = write.send(Message::Close(None)).await;
+    }
 }
 
 #[cfg(test)]

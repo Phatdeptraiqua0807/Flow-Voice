@@ -1087,6 +1087,8 @@ pub fn stop(app: &AppHandle) {
         retry_of: None,
         only_copy: false,
         started: Some(session.started),
+        live_text: session.live_text.trim().to_string(),
+        live_stop_key: Some(Arc::as_ptr(&session.stop_flag) as usize),
     };
     spawn_processing(app, samples, job, gen, warnings, busy);
 }
@@ -1168,6 +1170,8 @@ pub fn retry_failed(app: &AppHandle, id: String, only_copy: bool) {
         retry_of: Some(id),
         only_copy,
         started: None,
+        live_text: String::new(),
+        live_stop_key: None,
     };
     spawn_processing(app, crate::state::from_pcm16(&rec.pcm), job, gen, vec![], busy);
 }
@@ -1210,6 +1214,10 @@ struct Job {
     only_copy: bool,
     /// When the recording started (None for a retry): see `platform::paste_dictation`.
     started: Option<Instant>,
+    /// Live preview text captured during recording (fallback / Gemini Live reuse).
+    live_text: String,
+    /// Pointer key of the recording's stop flag, to collect the flushed Gemini Live stream.
+    live_stop_key: Option<usize>,
 }
 
 /// Longest wait for the transcription itself; past it the recording is kept to try again
@@ -1291,14 +1299,27 @@ async fn process_recording(app: &AppHandle, samples: Vec<f32>, job: Job, gen: u6
         return Err(perr(tr("Nenhuma fala detectada — verifique o microfone."), None, None));
     }
     let voiced_secs = voiced.len() as f32 / audio::SAMPLE_RATE as f32;
-    let transcribed = tokio::time::timeout(STT_DEADLINE, transcribe_any(app, &voiced))
-        .await
-        .unwrap_or_else(|_| Err(perr(tr("Demorou demais para transcrever — os serviços não responderam."), None, None)));
-    let (raw, stt_provider) = match transcribed {
-        Ok(t) => t,
-        Err(e) if !is_current(gen) => return Err(e),
-        Err(e) => return Err(keep_failed(app, e, &voiced, &job)),
+    // If Gemini Live already transcribed this dictation over its open WebSocket, flush and reuse
+    // that transcript directly instead of opening a second WebSocket and re-uploading all audio.
+    let live_reused = match job.live_stop_key {
+        Some(k) => crate::gemini_live::take_live_transcript(k).await,
+        None => None,
     };
+    let (mut raw, stt_provider) = if let Some(t) = live_reused {
+        (t, "gemini".to_string())
+    } else {
+        let transcribed = tokio::time::timeout(STT_DEADLINE, transcribe_any(app, &voiced))
+            .await
+            .unwrap_or_else(|_| Err(perr(tr("Demorou demais para transcrever — os serviços não responderam."), None, None)));
+        match transcribed {
+            Ok(t) => t,
+            Err(e) if !is_current(gen) => return Err(e),
+            Err(e) => return Err(keep_failed(app, e, &voiced, &job)),
+        }
+    };
+    if raw.trim().is_empty() && !job.live_text.is_empty() {
+        raw = job.live_text.clone();
+    }
     // Cancelled meanwhile: a failed recording tried again stays kept.
     if !is_current(gen) {
         return Ok(());
