@@ -214,6 +214,10 @@
       });
     if (e.phase === "answer") procLabel = t("ov.answer");
     if (e.phase === "done") {
+      if ((settings?.overlay_result_duration_ms ?? 2500) <= 0) {
+        dismiss();
+        return;
+      }
       result = e.result;
       pastedText = e.result.pasted ? e.result.text : null;
       showOriginal = false;
@@ -1308,6 +1312,7 @@
                 <p class="warnline" data-flip>{result.warnings.join(" · ")}</p>
               {/if}
 
+              {#if settings?.overlay_result_chips !== false}
               <div class="chips" data-flip>
                 {#key picker}
                   <div
@@ -1423,6 +1428,7 @@
                   </div>
                 {/key}
               </div>
+              {/if}
 
               <div class="acts" data-flip>
                 <button type="button" class="btn" disabled={busy} onclick={() => copy(targetText)}>
@@ -1442,7 +1448,7 @@
                 {/if}
               </div>
               {@render tipBox()}
-              {@render life(6000)}
+              {@render life(Math.max(500, settings?.overlay_result_duration_ms ?? 2500))}
             </div>
           {:else if view === "error" && lastError}
             <!-- svelte-ignore a11y_mouse_events_have_key_events, a11y_no_static_element_interactions -->

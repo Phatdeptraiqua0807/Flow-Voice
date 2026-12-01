@@ -252,6 +252,23 @@
       ]}
     />
   </Row>
+  <Row label={t("ctl.ov_result_dur")} hint={t("ctl.ov_result_dur_hint")}>
+    <Segmented
+      label={t("ctl.ov_result_dur")}
+      value={String(s.overlay_result_duration_ms ?? 2500)}
+      onchange={(v) => (s.overlay_result_duration_ms = Number(v))}
+      options={[
+        { value: "0", label: t("ctl.ov_result_off") },
+        { value: "1500", label: "1.5s" },
+        { value: "2500", label: "2.5s" },
+        { value: "4000", label: "4s" },
+        { value: "6000", label: "6s" },
+      ]}
+    />
+  </Row>
+  <Row label={t("ctl.ov_result_chips")} hint={t("ctl.ov_result_chips_hint")}>
+    <Toggle label={t("ctl.ov_result_chips")} bind:checked={s.overlay_result_chips} />
+  </Row>
   <Row label={t("ctl.ov_follow")} hint={t("ctl.ov_follow_hint")}>
     <Toggle label={t("ctl.ov_follow")} bind:checked={s.overlay_follow_mouse} />
   </Row>

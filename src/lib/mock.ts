@@ -107,6 +107,8 @@ const DEFAULT_SETTINGS: Settings = {
   overlay_custom: null,
   overlay_drag: true,
   overlay_width: "normal",
+  overlay_result_duration_ms: 2500,
+  overlay_result_chips: true,
   overlay_follow_mouse: true,
   overlay_glass: "solid",
   overlay_glass_light: false,

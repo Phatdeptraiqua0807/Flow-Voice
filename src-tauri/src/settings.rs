@@ -141,6 +141,10 @@ pub struct Settings {
     /// Drag the overlay during a recording.
     pub overlay_drag: bool,
     pub overlay_width: String,    // "compact" | "normal" | "wide"
+    /// How long the result popup stays visible in milliseconds (0 = close immediately).
+    pub overlay_result_duration_ms: u32,
+    /// Show style/rewrite/translate chips on the result popup.
+    pub overlay_result_chips: bool,
     pub overlay_follow_mouse: bool,
     /// The card's look: "solid" | "glass" (Windows' blur) | "translucent" (lighter tint).
     pub overlay_glass: String,
@@ -190,6 +194,8 @@ impl Default for Settings {
             overlay_custom: None,
             overlay_drag: true,
             overlay_width: "normal".into(),
+            overlay_result_duration_ms: 2500,
+            overlay_result_chips: true,
             overlay_follow_mouse: true,
             overlay_glass: "solid".into(),
             overlay_glass_light: false,

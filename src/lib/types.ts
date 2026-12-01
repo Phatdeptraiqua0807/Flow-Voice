@@ -101,6 +101,10 @@ export interface Settings {
   overlay_drag: boolean;
   /** Result card width; compact also shrinks text a little. */
   overlay_width: "compact" | "normal" | "wide";
+  /** How long the result popup stays visible in ms (0 = hide immediately). */
+  overlay_result_duration_ms: number;
+  /** Show style/rewrite/translate chips on the result popup. */
+  overlay_result_chips: boolean;
   /** true = overlay appears on the monitor under the mouse; false = always on the primary monitor. */
   overlay_follow_mouse: boolean;
   overlay_glass: "solid" | "glass" | "translucent";
