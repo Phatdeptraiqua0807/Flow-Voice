@@ -3,6 +3,7 @@ mod audio;
 mod cloud;
 mod commands;
 mod feedback;
+mod gemini_live;
 mod glass;
 mod heal;
 mod hotkeys;

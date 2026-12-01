@@ -342,6 +342,9 @@ async fn transcribe_gemini(
     lang: &str,
     prompt: &str,
 ) -> Result<String, ProviderError> {
+    if crate::gemini_live::is_live_model(&cfg.stt_model) {
+        return crate::gemini_live::transcribe_live(cfg, key, wav, lang, prompt).await;
+    }
     let b64 = base64::engine::general_purpose::STANDARD.encode(wav);
     let lang_hint = if lang == "auto" {
         "no idioma falado".to_string()
@@ -450,6 +453,9 @@ pub async fn chat_with_effort(
             model_gone: false,
             retry_after: None,
         });
+    }
+    if provider == "gemini" && crate::gemini_live::is_live_model(model) {
+        return crate::gemini_live::chat_live(cfg, key, messages, temperature).await;
     }
     let url = format!("{}/chat/completions", base_url(provider, cfg));
     let msgs: Vec<Value> = messages.iter().map(|m| json!({ "role": m.role, "content": m.content })).collect();

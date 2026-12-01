@@ -718,6 +718,21 @@ pub fn cloud_preview(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, stop: Arc<At
     if lanes.is_empty() {
         return;
     }
+    // Native WebSocket streaming for Gemini Live models (e.g. gemini-3.1-flash-live-preview):
+    // streams 100 ms PCM chunks continuously instead of polling REST uploads every ~1-2 s.
+    if let Some(primary) = lanes.first() {
+        if primary.provider == "gemini" && crate::gemini_live::is_live_model(&primary.cfg.stt_model) {
+            if let Some(key) = primary.keys.first().cloned() {
+                let prompt = crate::pipeline::stt_prompt(&s);
+                let cfg = primary.cfg.clone();
+                let lang = s.speech_language.clone();
+                tauri::async_runtime::block_on(crate::gemini_live::stream_preview(
+                    app, cfg, key, lang, prompt, samples, stop,
+                ));
+                return;
+            }
+        }
+    }
     // Always the plain prompt (empty): earlier text as context made whisper echo it back.
     let prompt = crate::pipeline::stt_prompt(&s);
     let debug = std::env::var_os("FLOWVOICE_LOG_PREVIEW").is_some();
