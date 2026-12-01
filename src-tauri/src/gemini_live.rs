@@ -16,7 +16,7 @@ use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -46,37 +46,63 @@ const BATCH_CHUNK_PACE: Duration = Duration::from_millis(15);
 /// detects end-of-speech even after `audio::trim_silence` stripped trailing pauses.
 const TRAILING_SILENCE_CHUNKS: usize = 10;
 
-/// Active/finished live preview transcripts keyed by `Arc::as_ptr(&stop) as usize`,
+/// Active/finished live preview sessions keyed by a monotonic `u64` id,
 /// allowing `pipeline::process_recording` to reuse the already-open Gemini Live session
-/// instead of opening a second WebSocket and re-uploading all audio.
-static LIVE_FINAL: Lazy<Mutex<HashMap<usize, (bool, String)>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+/// without losing trailing mic samples or leaking entries on cancel/timeout.
+struct LiveSlot {
+    done: bool,
+    text: String,
+    final_samples: Option<Vec<f32>>,
+}
+
+static NEXT_LIVE_ID: AtomicU64 = AtomicU64::new(1);
+static LIVE_SESSIONS: Lazy<Mutex<HashMap<u64, LiveSlot>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static LIVE_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
+
+pub fn next_live_id() -> u64 {
+    NEXT_LIVE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Supplies the complete recorded buffer to an active Gemini Live preview right before
+/// `stop_flag` is set, because `Recording::finish()` drains the shared live sample vec.
+pub fn supply_final_samples(live_id: u64, samples: &[f32]) {
+    let mut map = LIVE_SESSIONS.lock();
+    if let Some(slot) = map.get_mut(&live_id) {
+        slot.final_samples = Some(samples.to_vec());
+    }
+}
+
+/// Drops a cancelled recording's live slot so `stream_preview` exits without flushing or leaking.
+pub fn cancel_live_session(live_id: u64) {
+    LIVE_SESSIONS.lock().remove(&live_id);
+    LIVE_NOTIFY.notify_waiters();
+}
 
 /// Waits briefly for an active `stream_preview` session (if any) to flush its final words
 /// after `stop` was set, and returns its transcript.
-pub async fn take_live_transcript(stop_key: usize) -> Option<String> {
-    if !LIVE_FINAL.lock().contains_key(&stop_key) {
+pub async fn take_live_transcript(live_id: u64) -> Option<String> {
+    if !LIVE_SESSIONS.lock().contains_key(&live_id) {
         return None;
     }
-    let deadline = Instant::now() + Duration::from_millis(2200);
+    let deadline = Instant::now() + Duration::from_millis(3000);
     loop {
         {
-            let mut map = LIVE_FINAL.lock();
-            match map.get(&stop_key) {
-                Some((true, _)) => {
-                    let (_, text) = map.remove(&stop_key)?;
-                    let trimmed = text.trim().to_string();
+            let mut map = LIVE_SESSIONS.lock();
+            match map.get(&live_id) {
+                Some(slot) if slot.done => {
+                    let slot = map.remove(&live_id)?;
+                    let trimmed = slot.text.trim().to_string();
                     return (!trimmed.is_empty()).then_some(trimmed);
                 }
-                Some((false, _)) => {}
+                Some(_) => {}
                 None => return None,
             }
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            let entry = LIVE_FINAL.lock().remove(&stop_key);
-            return entry.and_then(|(_, t)| {
-                let trimmed = t.trim().to_string();
+            let slot = LIVE_SESSIONS.lock().remove(&live_id);
+            return slot.and_then(|s| {
+                let trimmed = s.text.trim().to_string();
                 (!trimmed.is_empty()).then_some(trimmed)
             });
         }
@@ -312,8 +338,11 @@ pub async fn transcribe_live(
     });
 
     // 3. Collect serverContent.inputTranscription.text until turnComplete or idle timeout.
+    //    Scale max_wait with recording length so long batch uploads never time out mid-send.
     let mut transcript = String::new();
-    let deadline = Instant::now() + BATCH_MAX_WAIT;
+    let send_est_ms = ((pcm_bytes / CHUNK_BYTES) + TRAILING_SILENCE_CHUNKS) as u64 * (BATCH_CHUNK_PACE.as_millis() as u64 + 5);
+    let max_wait = (BATCH_MAX_WAIT + Duration::from_millis(send_est_ms)).min(Duration::from_secs(55));
+    let deadline = Instant::now() + max_wait;
     let mut saw_any_content = false;
 
     loop {
@@ -359,8 +388,11 @@ pub async fn transcribe_live(
         }
     }
 
-    if let Ok(Ok(mut write)) = send_task.await {
-        let _ = write.send(Message::Close(None)).await;
+    match tokio::time::timeout(Duration::from_secs(2), send_task).await {
+        Ok(Ok(Ok(mut write))) => {
+            let _ = write.send(Message::Close(None)).await;
+        }
+        _ => {}
     }
 
     let out = transcript.trim().to_string();
@@ -518,6 +550,7 @@ pub async fn stream_preview(
     prompt: String,
     samples: Arc<Mutex<Vec<f32>>>,
     stop: Arc<AtomicBool>,
+    live_id: u64,
 ) {
     let url = ws_url(&key);
     let (mut ws, _) = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(&url)).await {
@@ -569,8 +602,7 @@ pub async fn stream_preview(
     }
 
     log::info!("gemini live preview connected ({})", cfg.stt_model);
-    let stop_key = Arc::as_ptr(&stop) as usize;
-    LIVE_FINAL.lock().insert(stop_key, (false, String::new()));
+    LIVE_SESSIONS.lock().insert(live_id, LiveSlot { done: false, text: String::new(), final_samples: None });
 
     let (mut write, mut read) = ws.split();
     let stop_send = stop.clone();
@@ -602,13 +634,15 @@ pub async fn stream_preview(
                 }
             }
         }
-        // Flush any remaining mic samples captured right before Stop.
+        // Flush any remaining mic samples captured right before Stop. Prefer the complete buffer
+        // supplied by `stop()` (since `Recording::finish()` drains `samples_send`).
         let tail: Vec<f32> = {
-            let all = samples_send.lock();
-            if all.len() > cursor {
-                all[cursor..].to_vec()
+            let supplied = LIVE_SESSIONS.lock().get_mut(&live_id).and_then(|s| s.final_samples.take());
+            if let Some(all) = supplied {
+                if all.len() > cursor { all[cursor..].to_vec() } else { Vec::new() }
             } else {
-                Vec::new()
+                let all = samples_send.lock();
+                if all.len() > cursor { all[cursor..].to_vec() } else { Vec::new() }
             }
         };
         if !tail.is_empty() {
@@ -639,12 +673,16 @@ pub async fn stream_preview(
 
     loop {
         if stop.load(Ordering::Relaxed) && flush_deadline.is_none() {
-            flush_deadline = Some(Instant::now() + Duration::from_millis(1500));
+            // If cancelled (slot removed), skip flushing and close immediately.
+            if !LIVE_SESSIONS.lock().contains_key(&live_id) {
+                break;
+            }
+            flush_deadline = Some(Instant::now() + Duration::from_millis(2200));
             last_chunk_at = Instant::now();
         }
         if let Some(dl) = flush_deadline {
             let now = Instant::now();
-            if now >= dl || (!transcript.trim().is_empty() && now.duration_since(last_chunk_at) >= Duration::from_millis(600)) {
+            if now >= dl || (!transcript.trim().is_empty() && now.duration_since(last_chunk_at) >= Duration::from_millis(900)) {
                 break;
             }
         }
@@ -691,10 +729,18 @@ pub async fn stream_preview(
         cfg.stt_model,
         final_text.chars().count()
     );
-    LIVE_FINAL.lock().insert(stop_key, (true, final_text));
+    {
+        let mut map = LIVE_SESSIONS.lock();
+        // Only write back if the session wasn't cancelled or already timed out (prevents leaks).
+        if let Some(slot) = map.get_mut(&live_id) {
+            slot.done = true;
+            slot.text = final_text;
+            slot.final_samples = None;
+        }
+    }
     LIVE_NOTIFY.notify_waiters();
 
-    if let Ok(mut write) = sender.await {
+    if let Ok(Ok(mut write)) = tokio::time::timeout(Duration::from_secs(2), sender).await {
         let _ = write.send(Message::Close(None)).await;
     }
 }

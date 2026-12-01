@@ -711,7 +711,7 @@ fn should_commit(window: &[f32]) -> bool {
     audio::rms(tail) < level * 0.2
 }
 
-pub fn cloud_preview(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>) {
+pub fn cloud_preview(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, stop: Arc<AtomicBool>, live_id: u64) {
     let st = app.state::<AppState>();
     let s = st.settings();
     let lanes = build_lanes(&app, &s);
@@ -727,7 +727,7 @@ pub fn cloud_preview(app: AppHandle, samples: Arc<Mutex<Vec<f32>>>, stop: Arc<At
                 let cfg = primary.cfg.clone();
                 let lang = s.speech_language.clone();
                 tauri::async_runtime::block_on(crate::gemini_live::stream_preview(
-                    app, cfg, key, lang, prompt, samples, stop,
+                    app, cfg, key, lang, prompt, samples, stop, live_id,
                 ));
                 return;
             }

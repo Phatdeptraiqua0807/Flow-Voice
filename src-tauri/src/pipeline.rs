@@ -290,6 +290,7 @@ fn command_style(app: &AppHandle, style_id: String, target: Option<String>) {
         }
         guard.take().unwrap()
     };
+    crate::gemini_live::cancel_live_session(session.live_id);
     session.stop_flag.store(true, Ordering::SeqCst);
     let duration_ms = session.started.elapsed().as_millis() as u64;
     let (target_window, selection, app_ctx) = (session.target_window, session.selection.clone(), session.app.clone());
@@ -469,6 +470,7 @@ pub fn start_with(app: &AppHandle, mode: RecordMode, keys_held: bool) {
         None => Selection::Empty,
     }));
     let app_name = app_ctx.as_ref().map(|c| c.name.clone());
+    let live_id = crate::gemini_live::next_live_id();
     *st.session.lock() = Some(ActiveSession {
         rec,
         mode,
@@ -479,6 +481,7 @@ pub fn start_with(app: &AppHandle, mode: RecordMode, keys_held: bool) {
         style_id: style_id.clone(),
         selection: selection.clone(),
         live_text: String::new(),
+        live_id,
     });
 
     windows::show_overlay_for_recording(app);
@@ -519,7 +522,7 @@ pub fn start_with(app: &AppHandle, mode: RecordMode, keys_held: bool) {
 
     if live && has_overlay {
         let app3 = app.clone();
-        std::thread::spawn(move || live_preview(app3, samples, stop_flag));
+        std::thread::spawn(move || live_preview(app3, samples, stop_flag, live_id));
     }
 }
 
@@ -578,6 +581,7 @@ fn spawn_selection_copy(
             Selection::Empty | Selection::Failed(_) => {
                 let Some(session) = guard.take() else { return };
                 drop(guard);
+                crate::gemini_live::cancel_live_session(session.live_id);
                 session.stop_flag.store(true, Ordering::SeqCst);
                 drop(session.rec);
                 after_recording(&app);
@@ -662,10 +666,10 @@ fn preview_model(s: &Settings, st: &AppState) -> String {
 
 /// Re-transcribes the tail of the recording every ~0.7 s with a small local model.
 /// Audio is committed at pauses so each pass stays short.
-fn live_preview(app: AppHandle, samples: Arc<parking_lot::Mutex<Vec<f32>>>, stop: Arc<std::sync::atomic::AtomicBool>) {
+fn live_preview(app: AppHandle, samples: Arc<parking_lot::Mutex<Vec<f32>>>, stop: Arc<std::sync::atomic::AtomicBool>, live_id: u64) {
     let s = state(&app).settings();
     match cloud_stt_keys(&app, &s) {
-        Some(_) => crate::preview::cloud_preview(app, samples, stop),
+        Some(_) => crate::preview::cloud_preview(app, samples, stop, live_id),
         None => local_preview(app, samples, stop),
     }
 }
@@ -938,6 +942,7 @@ pub fn cancel_processing(app: &AppHandle) {
 pub fn cancel(app: &AppHandle) {
     let st = state(app);
     let Some(session) = st.session.lock().take() else { return };
+    crate::gemini_live::cancel_live_session(session.live_id);
     session.stop_flag.store(true, Ordering::SeqCst);
     let keep = matches!(session.mode, RecordMode::Dictate | RecordMode::Translate)
         && session.started.elapsed() >= Duration::from_millis(250);
@@ -1060,7 +1065,6 @@ pub fn stop(app: &AppHandle) {
         return;
     }
     let Some(session) = st.session.lock().take() else { return };
-    session.stop_flag.store(true, Ordering::SeqCst);
     let duration_ms = session.started.elapsed().as_millis() as u64;
     let mut warnings = vec![];
     if session.rec.used_fallback {
@@ -1068,6 +1072,8 @@ pub fn stop(app: &AppHandle) {
     }
     let mic_failed = session.rec.failed.clone();
     let samples = session.rec.finish();
+    crate::gemini_live::supply_final_samples(session.live_id, &samples);
+    session.stop_flag.store(true, Ordering::SeqCst);
     if mic_failed.load(Ordering::SeqCst) {
         warnings.push(tr("O microfone falhou ou foi desconectado durante a gravação — o áudio pode estar incompleto."));
     }
@@ -1088,7 +1094,7 @@ pub fn stop(app: &AppHandle) {
         only_copy: false,
         started: Some(session.started),
         live_text: session.live_text.trim().to_string(),
-        live_stop_key: Some(Arc::as_ptr(&session.stop_flag) as usize),
+        live_id: Some(session.live_id),
     };
     spawn_processing(app, samples, job, gen, warnings, busy);
 }
@@ -1171,7 +1177,7 @@ pub fn retry_failed(app: &AppHandle, id: String, only_copy: bool) {
         only_copy,
         started: None,
         live_text: String::new(),
-        live_stop_key: None,
+        live_id: None,
     };
     spawn_processing(app, crate::state::from_pcm16(&rec.pcm), job, gen, vec![], busy);
 }
@@ -1216,8 +1222,8 @@ struct Job {
     started: Option<Instant>,
     /// Live preview text captured during recording (fallback / Gemini Live reuse).
     live_text: String,
-    /// Pointer key of the recording's stop flag, to collect the flushed Gemini Live stream.
-    live_stop_key: Option<usize>,
+    /// Monotonic id of the recording's live stream, to collect the flushed Gemini Live stream.
+    live_id: Option<u64>,
 }
 
 /// Longest wait for the transcription itself; past it the recording is kept to try again
@@ -1301,8 +1307,8 @@ async fn process_recording(app: &AppHandle, samples: Vec<f32>, job: Job, gen: u6
     let voiced_secs = voiced.len() as f32 / audio::SAMPLE_RATE as f32;
     // If Gemini Live already transcribed this dictation over its open WebSocket, flush and reuse
     // that transcript directly instead of opening a second WebSocket and re-uploading all audio.
-    let live_reused = match job.live_stop_key {
-        Some(k) => crate::gemini_live::take_live_transcript(k).await,
+    let live_reused = match job.live_id {
+        Some(id) => crate::gemini_live::take_live_transcript(id).await,
         None => None,
     };
     let (mut raw, stt_provider) = if let Some(t) = live_reused {

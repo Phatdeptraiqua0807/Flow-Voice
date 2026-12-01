@@ -439,7 +439,12 @@ pub fn hide_overlay(app: &AppHandle) {
         }
         std::thread::sleep(std::time::Duration::from_secs(5));
         let st = app.state::<AppState>();
-        if SHOW_GEN.load(Ordering::SeqCst) == gen && !WANTED.load(Ordering::SeqCst) && st.session.lock().is_none() {
+        if SHOW_GEN.load(Ordering::SeqCst) == gen
+            && !WANTED.load(Ordering::SeqCst)
+            && st.session.lock().is_none()
+            && !crate::pipeline::is_busy(&app)
+        {
+            crate::glass::update(&app, None);
             if let Some(w) = app.get_webview_window("overlay") {
                 let _ = w.destroy();
             }

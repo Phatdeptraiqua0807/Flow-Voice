@@ -180,6 +180,8 @@ pub struct ActiveSession {
     pub selection: Arc<Mutex<Selection>>,
     /// The text the live preview shows right now: kept if the recording is cancelled.
     pub live_text: String,
+    /// Monotonic id for this recording's live stream (avoids pointer-reuse ABA and leaks).
+    pub live_id: u64,
 }
 
 pub struct AppState {

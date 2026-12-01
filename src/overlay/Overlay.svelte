@@ -246,7 +246,11 @@
   }
 
   onMount(() => {
-    api.getSettings().then(applySettings);
+    api.getSettings().then(async (s) => {
+      applySettings(s);
+      const st = await api.getOverlayState().catch(() => null);
+      if (st && ev.phase === "hidden") onState(st);
+    });
     const subs = [
       on<OverlayEvent>(EVENTS.overlayState, onState),
       on<number>(EVENTS.overlayLevel, (l) => {
@@ -272,9 +276,6 @@
       on<{ dx: number; dy: number; grow: "up" | "down" }>(EVENTS.overlayAnchor, (a) => (anchor = a)),
     ];
     api.getOverlayAnchor().then((a) => (anchor ??= a)).catch(() => {});
-    api.getOverlayState().then((st) => {
-      if (st && ev.phase === "hidden") onState(st);
-    }).catch(() => {});
     // The window never resizes in Rust; this only re-anchors the hitbox if it ever does.
     const ro = new ResizeObserver(() => visible && hbUpdate());
     if (stageEl) ro.observe(stageEl);
