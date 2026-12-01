@@ -60,14 +60,17 @@ pub async fn take_live_transcript(stop_key: usize) -> Option<String> {
     }
     let deadline = Instant::now() + Duration::from_millis(2200);
     loop {
-        if let Some((done, text)) = LIVE_FINAL.lock().get(&stop_key).cloned() {
-            if done {
-                LIVE_FINAL.lock().remove(&stop_key);
-                let trimmed = text.trim().to_string();
-                return (!trimmed.is_empty()).then_some(trimmed);
+        {
+            let mut map = LIVE_FINAL.lock();
+            match map.get(&stop_key) {
+                Some((true, _)) => {
+                    let (_, text) = map.remove(&stop_key)?;
+                    let trimmed = text.trim().to_string();
+                    return (!trimmed.is_empty()).then_some(trimmed);
+                }
+                Some((false, _)) => {}
+                None => return None,
             }
-        } else {
-            return None;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
