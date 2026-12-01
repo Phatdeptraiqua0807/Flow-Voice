@@ -51,8 +51,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "createUpdaterArtifacts": false,
+    "targets": [
+      "nsis"
+    ],
+    "createUpdaterArtifacts": true,
     "publisher": "Júlio Caliberda",
     "homepage": "https://github.com/cesarkali/Flow-Voice",
     "copyright": "© 2026 Júlio Caliberda (cesarkali)",
@@ -70,25 +72,36 @@
       "nsis": {
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
-        "languages": ["PortugueseBR", "English", "Spanish"],
+        "languages": [
+          "PortugueseBR",
+          "English",
+          "Spanish"
+        ],
         "displayLanguageSelector": false,
         "installerHooks": "windows/hooks.nsh"
       },
-      "webviewInstallMode": { "type": "downloadBootstrapper" }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
     },
     "linux": {
       "deb": {
-        "depends": ["libasound2t64 | libasound2", "xdotool"]
+        "depends": [
+          "libasound2t64 | libasound2",
+          "xdotool"
+        ]
       }
     }
   },
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/cesarkali/Flow-Voice/releases/latest/download/latest.json"
+        "https://github.com/Phatdeptraiqua0807/Flow-Voice/releases/latest/download/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZEQjQ1RkYxNjQ1MkNFNTMKUldSVHpsSms4ViswYlc4S0pCVWRTTGl1R282em9aSzBzSW5OVVVjQkEvSVV5eEhYZm5TdmVrOGMK",
-      "windows": { "installMode": "passive" }
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEYzQTExOEE2Nzg1RTEzQjUKUldTMUUxNTRwaGloODFXR0hxUStGQUh1a1NBZ08rRzlzN3ppUWZnR0h2N1NBR2E1T1R6aFlobkIK",
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }
